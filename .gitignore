@@ -1,0 +1,7 @@
+node_modules
+dist
+*.log
+# 公開しないもの：作業の記録、テスト用の写真、画面の写真
+BUILD_LOG.md
+test-photos
+screenshots
