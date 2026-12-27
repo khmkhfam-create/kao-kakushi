@@ -7,21 +7,24 @@ export function limitSize(width: number, height: number, max = MAX_PIXELS) {
 }
 
 /** 写真を読みこんで キャンバス(絵をかく紙)に写す。もとのファイルには さわらない */
-export async function readPhoto(file: File): Promise<{ canvas: HTMLCanvasElement; shrunk: boolean }> {
+export async function readPhoto(file: File, { max = MAX_PIXELS, clear = false } = {}): Promise<{ canvas: HTMLCanvasElement; shrunk: boolean }> {
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
     img.src = url;
     await img.decode();
-    const size = limitSize(img.naturalWidth, img.naturalHeight);
+    const size = limitSize(img.naturalWidth, img.naturalHeight, max);
     const canvas = document.createElement('canvas');
     canvas.width = size.width;
     canvas.height = size.height;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('no canvas');
     // すきとおった部分は 白にする(JPEG は すきとおりを 持てないため)
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, size.width, size.height);
+    // スタンプの絵(clear)は すきとおったまま使う
+    if (!clear) {
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, size.width, size.height);
+    }
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, size.width, size.height);
     return { canvas, shrunk: size.shrunk };

@@ -51,7 +51,7 @@ for (const [label, launch, device] of [
   const run = async (file) => {
     const t = Date.now();
     await page.setInputFiles('#file', file);
-    await page.waitForFunction(() => /か所に|見つかりません|開けません|受け取れません|うまくいきません/.test(document.getElementById('status').textContent), null, { timeout: 60000 });
+    await page.waitForFunction(() => /か所を|見つかりません|開けません|受け取れません|うまくいきません/.test(document.getElementById('status').textContent), null, { timeout: 60000 });
     const text = await page.textContent('#status');
     console.log(`  ${file.name ?? file}: ${text} ${Date.now() - t}ms`);
     return text;
@@ -64,7 +64,7 @@ for (const [label, launch, device] of [
   for (const n of names) {
     await run(`test-photos/${n}`);
     await page.screenshot({ path: `screenshots/${label}-${n}.png`, fullPage: true });
-    if (await page.isVisible('#save')) {
+    if (await page.locator('#marks button').count()) {
       await page.waitForSelector('#save:not([disabled])');
       const [name, b] = await download(`screenshots/out-${label}-${n}`);
       check(/^kao-kakushi-.*\.jpg$/.test(name) && b[0] === 0xff, `保存 ${name} ${Math.round(b.length / 1024)}KB`);
@@ -75,7 +75,8 @@ for (const [label, launch, device] of [
   check(exif.includes('Exif'), 'テスト用の写真には 場所の情報が入っている');
   await run({ name: 'gps.jpg', mimeType: 'image/jpeg', buffer: exif });
   check(await page.evaluate(() => { const c = document.getElementById('view'); return c.height > c.width; }), '横の写真が、向きの情報どおり たてになる');
-  if (await page.isVisible('#save')) {
+  if (await page.locator('#marks button').count()) {
+    await page.waitForSelector('#save:not([disabled])');
     const [, b] = await download('screenshots/out-gps.jpg');
     check(!b.includes('Exif'), '保存した写真に 場所の情報がない');
   }
@@ -83,6 +84,59 @@ for (const [label, launch, device] of [
   check(await page.isDisabled('#save'), 'もとの写真を見ている間は 保存できない');
   await page.click('#compare');
   await run({ name: 'broken.heic', mimeType: 'image/heic', buffer: Buffer.from('not a photo') });
+  // 段階2：切り替え・手動・スタンプ
+  // 写真の中の 小さな範囲が、もとの写真と どれくらいちがうか(0 なら 同じ)
+  const color = (fx, fy) => page.evaluate(([fx, fy]) => { const c = document.getElementById('view'); const d = c.getContext('2d').getImageData(c.width * fx - 12, c.height * fy - 12, 24, 24).data; return [...d]; }, [fx, fy]);
+  const diff = (a, b) => a.reduce((n, v, i) => n + Math.abs(v - b[i]), 0) / a.length;
+  const status = () => page.textContent('#status');
+  await run('test-photos/flight1.jpg');
+  const count = await page.locator('#marks button').count();
+  const mark = page.locator('#marks button').last();
+  const at = await mark.evaluate((b) => [parseFloat(b.style.left) / 100, parseFloat(b.style.top) / 100]);
+  const id = await mark.getAttribute('data-id');
+  const hiddenPx = await color(...at);
+  await page.click('#compare'); const originalPx = await color(...at); await page.click('#compare');
+  check(diff(hiddenPx, originalPx) > 3, 'はじめは かくれている');
+  await mark.tap();
+  check(diff(await color(...at), originalPx) === 0, 'わくをタップすると 顔が出る：' + (await status()));
+  await page.screenshot({ path: `screenshots/${label}-2-off.png`, fullPage: true });
+  await page.locator(`#marks button[data-id="${id}"]`).tap();
+  check(diff(await color(...at), hiddenPx) === 0, 'もう一度タップすると かくれる');
+  await page.click('#add');
+  const area = await page.locator('#view').boundingBox();
+  const spot = [0.5, 0.88];
+  const plain = await color(...spot);
+  await page.touchscreen.tap(area.x + area.width * spot[0], area.y + area.height * spot[1]);
+  check((await page.locator('#marks button').count()) === count + 1, '自分で足せる：' + (await status()));
+  check(diff(await color(...spot), plain) > 0, '足した所が かくれる');
+  await page.click('#bigger'); await page.click('#bigger');
+  const box = await page.locator('#marks .chosen').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 - 60, box.y + box.height / 2 - 10, { steps: 5 }); await page.mouse.up();
+  const moved = await page.locator('#marks .chosen').boundingBox();
+  check(Math.abs(moved.x - box.x + 60) < 3, '動かせる');
+  await page.screenshot({ path: `screenshots/${label}-2-add.png`, fullPage: true });
+  await page.click('#done');
+  await page.check('input[value=emoji]');
+  await page.waitForSelector('#save:not([disabled])');
+  await page.screenshot({ path: `screenshots/${label}-2-emoji.png`, fullPage: true });
+  await download(`screenshots/out-${label}-emoji.jpg`);
+  check(diff(await color(...at), hiddenPx) > 3, '絵文字に変わる');
+  await page.check('input[value=image]');
+  await page.setInputFiles('#own-file', { name: 'ring.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><circle cx="150" cy="150" r="110" fill="none" stroke="#e33" stroke-width="40"/></svg>') });
+  await page.waitForFunction(() => document.getElementById('own-text').textContent.includes('別の'));
+  await page.waitForSelector('#save:not([disabled])');
+  check(diff(await color(...at), originalPx) > 3, '穴のあいた画像でも、下はモザイクになっている');
+  await download(`screenshots/out-${label}-own.jpg`);
+  await page.check('input[value=mosaic]');
+  await page.locator('#marks button').last().tap();
+  if (await page.isVisible('#editor')) { await page.click('#done'); }
+  for (const b of await page.locator('#marks button[aria-pressed=true]').evaluateAll((l) => l.map((x) => x.dataset.id))) {
+    await page.locator(`#marks button[data-id="${b}"]`).evaluate((x) => x.click());
+    if (await page.isVisible('#editor')) await page.click('#remove');
+  }
+  await page.waitForTimeout(600);
+  check(await page.isDisabled('#save'), '1つもかくさないと 保存できない：' + (await status()));
   // 通信のたしかめ
   const outside = requests.filter(([, u]) => !u.startsWith(URL_) && !u.startsWith('blob:'));
   check(outside.length === 0, `よそのサイトへの通信 ${outside.length}件(全部で${requests.length}件) ${outside.map((r) => r[1])}`);

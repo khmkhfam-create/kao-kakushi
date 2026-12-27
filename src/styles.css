@@ -21,7 +21,29 @@ h1 { margin: 0; font-size: 1.6rem; }
 p { margin: 0; }
 .promise { margin-bottom: 16px; }
 #stage { margin: 0 -16px 12px; background: #dde5e1; text-align: center; }
-#view { display: block; max-width: 100%; max-height: 62vh; margin: 0 auto; }
+#frame { position: relative; width: min(100%, calc(62vh * var(--ratio, 1))); margin: 0 auto; }
+#view { display: block; width: 100%; height: auto; }
+#marks { position: absolute; inset: 0; overflow: hidden; }
+#marks button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border: 2px dashed #fff;
+  border-radius: 50%;
+  background: none;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.55);
+  touch-action: manipulation;
+}
+#marks button[aria-pressed='false'] { border: 3px solid #ffb020; }
+#marks button.chosen { border: 3px solid #35d0ff; touch-action: none; cursor: move; }
+#stage.adding { outline: 4px solid #35d0ff; outline-offset: -4px; }
+#stage.adding #marks { cursor: crosshair; touch-action: manipulation; }
+#stage.adding #marks button { pointer-events: none; opacity: 0.6; }
+#editor { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+#editor p { grid-column: 1 / -1; }
+#editor button { padding: 8px 4px; }
 #status { min-height: 3.4em; margin-bottom: 14px; font-weight: 600; }
 #status.busy::before {
   content: '';
@@ -68,10 +90,16 @@ button, .button {
 .primary { background: var(--main); color: #fff; }
 #tools:not([hidden]) + #pick { background: #fff; color: var(--main); }
 button:disabled { opacity: 0.5; }
-#pick { position: relative; }
-#pick input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-#pick:has(input:disabled) { opacity: 0.5; }
-:is(button, a):focus-visible, #pick:focus-within, fieldset input:focus-visible + span { outline: 3px solid #e09a1a; outline-offset: 2px; }
+.file { position: relative; }
+.file input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.file:has(input:disabled) { opacity: 0.5; }
+:is(button, a):focus-visible, .file:focus-within, fieldset input:focus-visible + span { outline: 3px solid #e09a1a; outline-offset: 2px; }
+button[aria-pressed='true'] { background: var(--ink); color: #fff; }
+#marks button[aria-pressed='true'] { background: none; }
+#emojis { display: grid; grid-template-columns: repeat(5, 1fr); }
+#emojis legend { grid-column: 1 / -1; }
+#emojis span { font-size: 1.7rem; margin-top: -1px; min-height: 52px; }
+#emojis input:checked + span { background: #cfe6dc; box-shadow: inset 0 0 0 3px var(--main); }
 .note { padding: 12px 14px; border-radius: 10px; background: #fff3d6; font-size: 0.95rem; }
 #inapp { margin-bottom: 14px; }
 #inapp .button { margin-top: 10px; }

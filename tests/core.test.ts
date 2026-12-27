@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { firstSize, moveTo, resize, summary, type Cover } from '../src/covers';
 import { inAppBrowser, isApple } from '../src/device';
 import { coverArea, mosaicFace } from '../src/mosaic';
 import { limitSize, MAX_PIXELS, saveName } from '../src/photo';
+import { inkBounds, stampBox } from '../src/stamp';
 import { decode, fitSize, mergeFaces, toInput, turnBack } from '../src/yunet';
 
 const noise = (width: number, height: number) => {
@@ -94,4 +96,46 @@ it('スマホの種類を 見分ける', () => {
   expect(isApple('Mozilla/5.0 (Linux; Android 16)', 5)).toBe(false);
   expect(inAppBrowser('Mozilla/5.0 (iPhone) Safari Line/15.0')).toBe('line');
   expect(inAppBrowser('Mozilla/5.0 (Linux; Android 16) Chrome/140 Mobile Safari/537.36')).toBe(null);
+});
+
+describe('スタンプ', () => {
+  it('絵のある所だけを切り出す', () => {
+    const data = new Uint8ClampedArray(10 * 10 * 4);
+    expect(inkBounds({ data, width: 10, height: 10 })).toBeNull();
+    data[(3 * 10 + 2) * 4 + 3] = 255;
+    data[(5 * 10 + 7) * 4 + 3] = 255;
+    expect(inkBounds({ data, width: 10, height: 10 })).toEqual({ x: 2, y: 3, w: 6, h: 3 });
+  });
+  it('かくす範囲を おおう', () => {
+    const face = { x: 100, y: 100, w: 50, h: 60, score: 1 };
+    const { cx, cy, rx, ry } = coverArea(face);
+    for (const [w, h] of [[100, 100], [200, 100], [100, 180]]) {
+      const b = stampBox(face, w, h);
+      expect(b.x).toBeLessThanOrEqual(cx - rx);
+      expect(b.y).toBeLessThanOrEqual(cy - ry);
+      expect(b.x + b.w).toBeGreaterThanOrEqual(cx + rx);
+      expect(b.y + b.h).toBeGreaterThanOrEqual(cy + ry);
+    }
+  });
+});
+
+describe('かくす所', () => {
+  const face = { x: 40, y: 40, w: 20, h: 20, score: 1 };
+  const cover = (on: boolean): Cover => ({ id: 1, face, on, manual: false });
+  it('動かしても 写真の外に出ない', () => {
+    expect(moveTo(face, -50, 500, 100, 100)).toMatchObject({ x: -10, y: 90 });
+  });
+  it('大きさを変えても まん中は同じ。小さすぎ・大きすぎにならない', () => {
+    expect(resize(face, 2, 100, 100)).toMatchObject({ x: 30, y: 30, w: 40, h: 40 });
+    expect(resize(face, 0.001, 100, 100).w).toBe(12);
+    expect(resize(face, 1000, 100, 100).w).toBe(100);
+  });
+  it('はじめの大きさ', () => {
+    expect(firstSize([], 1000, 500)).toBe(80);
+    expect(firstSize([cover(true)], 1000, 500)).toBe(20);
+  });
+  it('数の説明', () => {
+    expect(summary([cover(true), cover(false)])).toBe('1か所をかくしています。1か所は、出たままです。');
+    expect(summary([cover(false)])).toContain('保存できません');
+  });
 });
