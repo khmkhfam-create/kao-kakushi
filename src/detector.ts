@@ -6,7 +6,13 @@ import { decode, fitSize, mergeFaces, toInput, turnBack, type Face } from './yun
  * turns: 寝ころんだ人の顔も見つけるため、写真を右に 90度×turns 回して見る。
  * minScore: これより「顔らしさ」が低いものは 顔とみなさない
  */
-const LOOKS = [
+interface LookPlan {
+  side: number;
+  turns: number;
+  minScore: number;
+}
+
+const LOOKS: LookPlan[] = [
   { side: 320, turns: 0, minScore: 0.6 },
   { side: 640, turns: 0, minScore: 0.6 },
   { side: 1280, turns: 0, minScore: 0.6 },
@@ -17,6 +23,20 @@ const LOOKS = [
   { side: 320, turns: 3, minScore: 0.7 },
   { side: 640, turns: 3, minScore: 0.7 },
   { side: 1280, turns: 3, minScore: 0.7 },
+];
+
+/** 動画は 何百回も見るので、回数をへらす */
+export const VIDEO_LOOKS: LookPlan[] = [
+  { side: 320, turns: 0, minScore: 0.6 },
+  { side: 640, turns: 0, minScore: 0.6 },
+];
+/** 小さい顔と 寝ころんだ向きの顔は、時々だけ さがす */
+export const VIDEO_LOOKS_CAREFUL: LookPlan[] = [
+  { side: 320, turns: 0, minScore: 0.6 },
+  { side: 640, turns: 0, minScore: 0.6 },
+  { side: 960, turns: 0, minScore: 0.6 },
+  { side: 480, turns: 1, minScore: 0.75 },
+  { side: 480, turns: 3, minScore: 0.75 },
 ];
 
 let ready: Promise<{ ort: typeof Ort; session: Ort.InferenceSession }> | null = null;
@@ -36,12 +56,15 @@ export function loadDetector() {
   return ready;
 }
 
-export async function detectFaces(photo: HTMLCanvasElement): Promise<Face[]> {
+/** AI に渡す絵を かく紙。何度も作ると遅いので 使い回す */
+const work = document.createElement('canvas');
+const workCtx = work.getContext('2d', { willReadFrequently: true })!;
+
+export async function detectFaces(photo: HTMLCanvasElement, plan = LOOKS): Promise<Face[]> {
   const { ort, session } = await loadDetector();
   const found: Face[] = [];
-  const work = document.createElement('canvas');
   const longest = Math.max(photo.width, photo.height);
-  for (const { side, turns, minScore } of LOOKS) {
+  for (const { side, turns, minScore } of plan) {
     // 写真より ずっと大きな枠で見ても、同じことの くり返しになる
     if (side > 320 && side / 2 >= longest) continue;
     const sideways = turns % 2 === 1;
@@ -52,7 +75,8 @@ export async function detectFaces(photo: HTMLCanvasElement): Promise<Face[]> {
     );
     work.width = padW;
     work.height = padH;
-    const ctx = work.getContext('2d', { willReadFrequently: true })!;
+    const ctx = workCtx;
+    ctx.resetTransform();
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, padW, padH);
     ctx.imageSmoothingQuality = 'high';
@@ -70,6 +94,6 @@ export async function detectFaces(photo: HTMLCanvasElement): Promise<Face[]> {
     // 画面が かたまって見えないように、ひと息おく
     await new Promise((r) => setTimeout(r));
   }
-  work.width = work.height = 0;
+  work.width = work.height = 1;
   return mergeFaces(found);
 }

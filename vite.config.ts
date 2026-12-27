@@ -22,12 +22,15 @@ const CSP = [
   "script-src 'self' 'wasm-unsafe-eval'",
   "connect-src 'self'",
   "img-src 'self' blob:",
+  "media-src blob:",
   "style-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",
 ].join('; ');
 
 const yunetLicense = readFileSync('models/yunet/LICENSE', 'utf8').trim();
+const BUNNY = 'node_modules/mediabunny';
+const bunnyVersion = (JSON.parse(readFileSync(`${BUNNY}/package.json`, 'utf8')) as { version: string }).version;
 const mitTerms = yunetLicense.slice(yunetLicense.indexOf('Permission is hereby'));
 const LICENSES = `このアプリで使っている部品とライセンス
 
@@ -44,6 +47,12 @@ ${mitTerms}
 https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
 
 ${yunetLicense}
+
+■ Mediabunny ${bunnyVersion}(動画の読み書き)
+もとのプログラム(改造していません): https://github.com/Vanilagy/mediabunny
+https://registry.npmjs.org/mediabunny/-/mediabunny-${bunnyVersion}.tgz
+
+${readFileSync(`${BUNNY}/LICENSE`, 'utf8').trim()}
 `;
 
 const MIME: Record<string, string> = { mjs: 'text/javascript', wasm: 'application/wasm' };

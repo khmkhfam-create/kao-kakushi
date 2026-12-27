@@ -40,7 +40,7 @@ export function toJpeg(canvas: HTMLCanvasElement): Promise<Blob> {
   );
 }
 
-export function saveName(now: Date): string {
+export function saveName(now: Date, ext = 'jpg'): string {
   const p = (n: number) => String(n).padStart(2, '0');
-  return `kao-kakushi-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.jpg`;
+  return `kao-kakushi-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.${ext}`;
 }

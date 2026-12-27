@@ -9,9 +9,11 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e.mjs",
+    "e2e:video": "node scripts/e2e-video.mjs"
   },
   "dependencies": {
+    "mediabunny": "1.66.8",
     "onnxruntime-web": "1.31.1"
   },
   "devDependencies": {

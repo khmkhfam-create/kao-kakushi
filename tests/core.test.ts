@@ -4,6 +4,7 @@ import { inAppBrowser, isApple } from '../src/device';
 import { coverArea, mosaicFace } from '../src/mosaic';
 import { limitSize, MAX_PIXELS, saveName } from '../src/photo';
 import { inkBounds, stampBox } from '../src/stamp';
+import { faceAt, linkFaces, setKey } from '../src/tracks';
 import { decode, fitSize, mergeFaces, toInput, turnBack } from '../src/yunet';
 
 const noise = (width: number, height: number) => {
@@ -137,5 +138,36 @@ describe('かくす所', () => {
   it('数の説明', () => {
     expect(summary([cover(true), cover(false)])).toBe('1か所をかくしています。1か所は、出たままです。');
     expect(summary([cover(false)])).toContain('保存できません');
+  });
+});
+
+describe('動画の中の顔', () => {
+  const f = (x: number, score = 0.9) => ({ x, y: 0, w: 20, h: 20, score });
+  it('動く顔を 1つにつなぐ。ちがう顔は 別々', () => {
+    const tracks = linkFaces([0, 1, 2, 3].map((i) => ({ t: i / 8, cut: false, faces: [f(i * 5), f(200 - i * 5)] })));
+    expect(tracks).toHaveLength(2);
+    expect(tracks.map((k) => k.length)).toEqual([4, 4]);
+  });
+  it('少し見えなくなっても 同じ顔。長く見えなければ 別の顔', () => {
+    const at = (t: number, faces = [f(0)]) => ({ t, cut: false, faces });
+    expect(linkFaces([at(0), at(0.1), at(0.5, []), at(1), at(1.1)])).toHaveLength(1);
+    expect(linkFaces([at(0), at(0.1), at(1, []), at(2), at(2.1)])).toHaveLength(2);
+  });
+  it('場面が切りかわったら、同じ場所でも 別の顔にする', () => {
+    expect(linkFaces([0, 1, 2, 3].map((i) => ({ t: i / 8, cut: i === 2, faces: [f(0)] })))).toHaveLength(2);
+  });
+  it('一瞬だけの あやしいものは のぞく', () => {
+    expect(linkFaces([{ t: 0, cut: false, faces: [f(0, 0.62), f(100, 0.9)] }])).toHaveLength(1);
+  });
+  it('あいだの時刻は なめらかにつなぐ', () => {
+    const keys = [{ t: 1, face: f(0) }, { t: 2, face: f(10) }];
+    expect(faceAt(keys, 1.5, 0.5, 2.5)?.x).toBe(5);
+    expect(faceAt(keys, 0.6, 0.5, 2.5)?.x).toBe(0);
+    expect(faceAt(keys, 2.4, 0.5, 2.5)?.x).toBe(10);
+    expect(faceAt(keys, 3, 0.5, 2.5)).toBeNull();
+  });
+  it('場所の記録は 時刻の順。同じ時刻は 入れかえる', () => {
+    const keys = setKey(setKey([{ t: 1, face: f(0) }], 0.5, f(5)), 1.01, f(9));
+    expect(keys.map((k) => k.face.x)).toEqual([5, 9]);
   });
 });

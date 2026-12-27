@@ -1,11 +1,13 @@
 import './styles.css';
-import { firstSize, moveTo, resize, summary, type Cover } from './covers';
+import { firstSize, moveTo, placeOf, putAt, resize, summary, type Cover } from './covers';
 import { detectFaces, loadDetector } from './detector';
 import { inAppBrowser, isApple } from './device';
 import { coverArea, mosaicFace } from './mosaic';
 import { readPhoto, saveName, toJpeg } from './photo';
 import { emojiStamp, stampBox, trim } from './stamp';
+import { HOLD } from './tracks';
 import type { Face } from './yunet';
+import type { Video } from './video';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const view = $<HTMLCanvasElement>('view');
@@ -29,6 +31,11 @@ let shrunk = false;
 let showOriginal = false;
 let ownStamp: HTMLCanvasElement | null = null;
 let ready: Blob | null = null;
+/** 動画のとき。video.ts は大きいので、動画をえらんだ時に はじめて読みこむ */
+let video: Video | null = null;
+let time = 0;
+let stopper: AbortController | null = null;
+let movie: { blob: Blob; url: string } | null = null;
 /** 写真をえらび直したり かくし方を変えたとき、古い仕事の結果を使わないための番号 */
 let job = 0;
 let timer = 0;
@@ -37,7 +44,7 @@ function say(text: string, busy = false) {
   $('status').textContent = text;
   $('status').classList.toggle('busy', busy);
 }
-const saySummary = () => say(summary(covers) + (shrunk ? '（写真がとても大きいので、少し小さくしています）' : ''));
+const saySummary = () => say(summary(covers, !!video) + (shrunk ? '（写真がとても大きいので、少し小さくしています）' : ''));
 
 const picked = (name: string) => document.querySelector<HTMLInputElement>(`input[name=${name}]:checked`)!.value;
 
@@ -53,12 +60,36 @@ function mosaicOn(ctx: CanvasRenderingContext2D, face: Face, blocks: number) {
   const edge = Math.max(face.w, face.h) / blocks + 8;
   const x = Math.max(0, Math.floor(cx - rx - edge));
   const y = Math.max(0, Math.floor(cy - ry - edge));
-  const w = Math.min(view.width, Math.ceil(cx + rx + edge)) - x;
-  const h = Math.min(view.height, Math.ceil(cy + ry + edge)) - y;
+  const w = Math.min(ctx.canvas.width, Math.ceil(cx + rx + edge)) - x;
+  const h = Math.min(ctx.canvas.height, Math.ceil(cy + ry + edge)) - y;
   if (w <= 0 || h <= 0) return;
   const part = ctx.getImageData(x, y, w, h);
   mosaicFace(part, { ...face, x: face.x - x, y: face.y - y }, blocks);
   ctx.putImageData(part, x, y);
+}
+
+/** その時刻に かくす所を ぜんぶ かく。写真でも動画でも ここを通る */
+function paint(ctx: CanvasRenderingContext2D, t: number, stamp: HTMLCanvasElement | null, blocks: number) {
+  const faces = covers
+    .filter((c) => c.on)
+    .map((c) => placeOf(c, t))
+    .filter((f) => f !== null)
+    .sort((a, b) => b.w * b.h - a.w * a.h);
+  // スタンプの すきまから顔が見えないように、下にも 必ず モザイクをかける
+  for (const f of faces) mosaicOn(ctx, f, stamp ? 5 : blocks);
+  if (!stamp) return;
+  ctx.imageSmoothingQuality = 'high';
+  for (const f of faces) {
+    const b = stampBox(f, stamp.width, stamp.height);
+    ctx.drawImage(stamp, b.x, b.y, b.w, b.h);
+  }
+}
+
+function dropMovie() {
+  if (movie) URL.revokeObjectURL(movie.url);
+  movie = null;
+  $('result').hidden = true;
+  $<HTMLVideoElement>('movie').removeAttribute('src');
 }
 
 /** 画面の絵を かき直す。保存するのは 必ず かくした絵のほう */
@@ -70,18 +101,13 @@ function draw() {
   save.disabled = true;
   const ctx = view.getContext('2d', { willReadFrequently: true })!;
   ctx.drawImage(photo, 0, 0);
-  if (showOriginal) return;
-  const on = covers.filter((c) => c.on).sort((a, b) => b.face.w * b.face.h - a.face.w * a.face.h);
-  const stamp = currentStamp();
-  // スタンプの すきまから顔が見えないように、下にも 必ず モザイクをかける
-  for (const c of on) mosaicOn(ctx, c.face, stamp ? 5 : Number(picked('power')));
-  if (stamp) {
-    ctx.imageSmoothingQuality = 'high';
-    for (const c of on) {
-      const b = stampBox(c.face, stamp.width, stamp.height);
-      ctx.drawImage(stamp, b.x, b.y, b.w, b.h);
-    }
+  if (!showOriginal) paint(ctx, time, currentStamp(), Number(picked('power')));
+  const on = covers.filter((c) => c.on);
+  if (video) {
+    save.disabled = !on.length;
+    return;
   }
+  if (showOriginal) return;
   if (!on.length) return;
   // iPhone は ボタンを押した直後にしか 共有の画面を出せないので、先に作っておく。
   // 続けて直しているあいだは待ち、手が止まってから作る
@@ -110,25 +136,44 @@ function place(el: HTMLElement, face: Face) {
 function drawMarks() {
   marks.hidden = showOriginal;
   // 小さいわくを上に置く(大きいわくに かくれて 押せなくならないように)
-  const order = [...covers].sort((a, b) => b.face.w - a.face.w);
+  const order = covers
+    .map((c) => ({ c, face: placeOf(c, time) }))
+    .filter((x): x is { c: Cover; face: Face } => x.face !== null)
+    .sort((a, b) => b.face.w - a.face.w);
   marks.replaceChildren(
-    ...order.map((c, i) => {
+    ...order.map(({ c, face }, i) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.dataset.id = String(c.id);
       b.setAttribute('aria-pressed', String(c.on));
       b.setAttribute('aria-label', c.manual ? `自分で足した所 ${i + 1}` : `顔 ${i + 1}：${c.on ? 'かくす' : 'かくさない'}`);
       b.classList.toggle('chosen', c === chosen);
-      place(b, c.face);
+      place(b, face);
       b.addEventListener('click', () => tap(c));
-      if (c === chosen) makeDraggable(b, c);
+      if (c === chosen) makeDraggable(b, c, face);
       return b;
     }),
   );
   $('editor').hidden = !chosen || showOriginal;
+  $('from-here').hidden = $('to-here').hidden = !video;
+  if (chosen?.move) {
+    const { from, to } = chosen.move;
+    $('editor-text').textContent =
+      `${sec(from)}〜${sec(to)}秒をかくします。相手が動くときは、場面を変えて、わくを指で動かしてください。あいだは自動でついていきます。`;
+  } else $('editor-text').textContent = '指で動かせます';
+  for (const b of $('people-list').children as HTMLCollectionOf<HTMLElement>) {
+    const c = covers.find((x) => String(x.id) === b.dataset.id);
+    if (!c) continue;
+    b.setAttribute('aria-pressed', String(c.on));
+    b.querySelector('span')!.textContent = c.on ? 'かくす' : '出す';
+  }
 }
 
+/** 動画の はじまりから 何秒目か */
+const sec = (t: number) => (t - (video?.start ?? 0)).toFixed(1);
+
 function refresh() {
+  dropMovie();
   drawMarks();
   draw();
   saySummary();
@@ -146,23 +191,25 @@ function tap(c: Cover) {
   refresh();
 }
 
-function makeDraggable(el: HTMLElement, c: Cover) {
+function makeDraggable(el: HTMLElement, c: Cover, start: Face) {
   el.addEventListener('pointerdown', (down) => {
     if (!down.isPrimary) return;
     el.setPointerCapture(down.pointerId);
     const scale = view.width / view.clientWidth;
-    const start = c.face;
+    let now = start;
     const move = (e: PointerEvent) => {
       const cx = start.x + start.w / 2 + (e.clientX - down.clientX) * scale;
       const cy = start.y + start.h / 2 + (e.clientY - down.clientY) * scale;
-      c.face = moveTo(start, cx, cy, view.width, view.height);
-      place(el, c.face);
+      now = moveTo(start, cx, cy, view.width, view.height);
+      place(el, now);
     };
     const end = () => {
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', end);
       el.removeEventListener('pointercancel', end);
-      if (c.face !== start) draw();
+      if (now === start) return;
+      putAt(c, time, now);
+      refresh();
     };
     el.addEventListener('pointermove', move);
     el.addEventListener('pointerup', end);
@@ -179,16 +226,195 @@ function setAdding(on: boolean) {
 
 function setOriginal(on: boolean) {
   showOriginal = on;
-  compare.textContent = on ? 'かくした写真にもどす' : 'もとの写真を見る';
+  const what = video ? '場面' : '写真';
+  compare.textContent = on ? `かくした${what}にもどす` : `もとの${what}を見る`;
   compare.setAttribute('aria-pressed', String(on));
+}
+
+const isVideo = (f: File) => f.type.startsWith('video/') || (!f.type && /\.(mp4|mov|m4v|webm)$/i.test(f.name));
+
+function showStage(width: number, height: number) {
+  view.width = width;
+  view.height = height;
+  $('frame').style.setProperty('--ratio', String(width / height));
+  stage.hidden = false;
+  $('tools').hidden = false;
+  $('pick-text').textContent = '別の写真・動画をえらぶ';
+  save.textContent = video ? 'かくした動画を作る' : 'かくした写真を保存する';
+  $('check-title').textContent = video ? '動画を作る前に、場面を動かして見てください。' : '保存する前に、写真のすみまで見てください。';
+  setOriginal(false);
+  refresh();
+}
+
+/** 時間のかかる仕事のあいだ、進みぐあいと「やめる」を出し、画面が暗くならないようにする */
+async function longWork<T>(text: string, work: (onProgress: (p: number) => void, signal: AbortSignal) => Promise<T>): Promise<T> {
+  const mine = new AbortController();
+  stopper = mine;
+  const lock = await navigator.wakeLock?.request('screen').catch(() => null);
+  const bar = $<HTMLProgressElement>('progress');
+  bar.value = 0;
+  say(text, true);
+  $('working').hidden = false;
+  file.disabled = true;
+  try {
+    return await work((p) => (bar.value = p), mine.signal);
+  } finally {
+    $('working').hidden = true;
+    file.disabled = false;
+    stopper = null;
+    void lock?.release();
+  }
+}
+
+async function openMovie(chosenFile: File, mine: number) {
+  say('動画を読みこんでいます…', true);
+  const tool = await import('./video').catch(() => null);
+  if (!tool) return say('動画の道具を受け取れませんでした。電波のよい所で、もう一度えらんでください。');
+  let v: Video | null = null;
+  try {
+    v = await tool.openVideo(chosenFile);
+    const opened = v;
+    await loadDetector();
+    const found = await longWork('動画の中の顔をさがしています…画面は、開いたままにしてください。', async (onProgress, signal) => {
+      const tracks = await tool.findFaces(opened, onProgress, signal);
+      return { tracks, pictures: await tool.facePictures(opened, tracks) };
+    });
+    const first = await tool.frameAt(v, v.start);
+    if (mine !== job || !first) throw new Error('no frame');
+    video = v;
+    v = null;
+    time = video.start;
+    photo = first;
+    shrunk = false;
+    covers = found.tracks.map((keys) => ({
+      id: nextId++,
+      face: keys[0].face,
+      move: { keys, from: keys[0].t - HOLD, to: keys[keys.length - 1].t + HOLD },
+      on: true,
+      manual: false,
+    }));
+    $('people-list').replaceChildren(
+      ...covers.map((c, i) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.id = String(c.id);
+        b.setAttribute('aria-label', `見つけた顔 ${i + 1}`);
+        b.append(found.pictures[i].picture, document.createElement('span'));
+        b.addEventListener('click', () => {
+          c.on = !c.on;
+          chosen = null;
+          refresh();
+          void goTo(found.pictures[i].t);
+        });
+        return b;
+      }),
+    );
+    $('people').hidden = !covers.length;
+    const slider = $<HTMLInputElement>('time');
+    slider.min = String(video.start);
+    slider.max = String(Math.max(video.start, video.end - 0.02));
+    $('timeline').hidden = false;
+    showStage(video.width, video.height);
+    showTime();
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') return say('やめました。もう一度えらべます。');
+    if (e instanceof tool.VideoProblem) return say(e.message);
+    console.error(e);
+    say('この動画は、うまく読めませんでした。短く切るか、別の動画でためしてください。');
+  } finally {
+    v?.input.dispose();
+  }
+}
+
+function showTime() {
+  if (!video) return;
+  $<HTMLInputElement>('time').value = String(time);
+  $('time-text').textContent = `${sec(time)}秒 / ${sec(video.end)}秒`;
+}
+
+/** 場面を変える。指で すばやく動かしたときは、とちゅうを とばして 最後の場面だけ出す */
+let wanted: number | null = null;
+async function goTo(t: number) {
+  const busy = wanted !== null;
+  wanted = t;
+  if (busy) return;
+  const v = video;
+  try {
+    const tool = await import('./video');
+    while (wanted !== null && v && v === video) {
+      const next: number = wanted;
+      const frame = await tool.frameAt(v, next);
+      if (v !== video) break;
+      if (frame) {
+        photo = frame;
+        time = next;
+        showTime();
+        drawMarks();
+        draw();
+      }
+      if (wanted === next) break;
+    }
+  } catch (e) {
+    console.error(e);
+  } finally {
+    wanted = null;
+  }
+}
+$('time').addEventListener('input', () => void goTo(Number($<HTMLInputElement>('time').value)));
+$('cancel').addEventListener('click', () => stopper?.abort(new DOMException('stop', 'AbortError')));
+
+async function makeMovie() {
+  const v = video;
+  if (!v) return;
+  dropMovie();
+  chosen = null;
+  setAdding(false);
+  setOriginal(false);
+  drawMarks();
+  draw();
+  const stamp = currentStamp();
+  const blocks = Number(picked('power'));
+  // 作っている とちゅうで 直されると 中身がまざるので、道具と わくを しまっておく
+  $('tools').hidden = true;
+  $('timeline').hidden = true;
+  marks.hidden = true;
+  const tool = await import('./video');
+  try {
+    const made = await longWork('動画を作っています…画面は、開いたままにしてください。', (onProgress, signal) =>
+      tool.makeVideo(v, (ctx, t) => paint(ctx, t, stamp, blocks), onProgress, signal),
+    );
+    movie = { blob: made.blob, url: URL.createObjectURL(made.blob) };
+    $<HTMLVideoElement>('movie').src = movie.url;
+    $('result').hidden = false;
+    say(made.soundLost ? '動画ができました。ただし、このスマホでは音を残せませんでした。' : '動画ができました。下で見て、確かめてください。');
+    $('result').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  } catch (e) {
+    if ((e as Error).name === 'AbortError' || (e as Error).name === 'ConversionCanceledError') say('動画を作るのをやめました。');
+    else if (e instanceof tool.VideoProblem) say(e.message);
+    else {
+      console.error(e);
+      say('動画を作れませんでした。ほかのアプリを閉じるか、短く切った動画でためしてください。');
+    }
+  } finally {
+    $('tools').hidden = false;
+    $('timeline').hidden = false;
+    marks.hidden = false;
+  }
 }
 
 async function open(chosenFile: File) {
   const mine = ++job;
   clearTimeout(timer);
+  dropMovie();
   photo = null;
+  video?.input.dispose();
+  video = null;
+  time = 0;
+  covers = [];
   ready = null;
   chosen = null;
+  $('timeline').hidden = true;
+  $('people').hidden = true;
   setOriginal(false);
   setAdding(false);
   $('tools').hidden = true;
@@ -196,6 +422,7 @@ async function open(chosenFile: File) {
   stage.hidden = true;
   file.disabled = true;
   try {
+    if (isVideo(chosenFile)) return await openMovie(chosenFile, mine);
     say('写真を読みこんでいます…', true);
     let read;
     try {
@@ -216,13 +443,7 @@ async function open(chosenFile: File) {
     photo = read.canvas;
     covers = found.map((face) => ({ id: nextId++, face, on: true, manual: false }));
     shrunk = read.shrunk;
-    view.width = photo.width;
-    view.height = photo.height;
-    $('frame').style.setProperty('--ratio', String(photo.width / photo.height));
-    stage.hidden = false;
-    $('tools').hidden = false;
-    $('pick-text').textContent = '別の写真をえらぶ';
-    refresh();
+    showStage(photo.width, photo.height);
   } catch (e) {
     console.error(e);
     say('うまくいきませんでした。ページを開き直して、もう一度ためしてください。');
@@ -245,7 +466,7 @@ add.addEventListener('click', () => {
   drawMarks();
   draw();
   if (adding) {
-    say('写真の中の、かくしたい所をタップしてください。');
+    say(`${video ? '画面' : '写真'}の中の、かくしたい所をタップしてください。`);
     stage.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   } else saySummary();
 });
@@ -257,7 +478,14 @@ marks.addEventListener('click', (e) => {
   const blank: Face = { x: 0, y: 0, w: size, h: size, score: 1 };
   const cx = ((e.clientX - area.left) / area.width) * view.width;
   const cy = ((e.clientY - area.top) / area.height) * view.height;
-  chosen = { id: nextId++, face: moveTo(blank, cx, cy, view.width, view.height), on: true, manual: true };
+  const face = moveTo(blank, cx, cy, view.width, view.height);
+  chosen = {
+    id: nextId++,
+    face,
+    on: true,
+    manual: true,
+    ...(video ? { move: { keys: [{ t: time, face }], from: video.start, to: video.end } } : {}),
+  };
   covers.push(chosen);
   setAdding(false);
   refresh();
@@ -265,10 +493,23 @@ marks.addEventListener('click', (e) => {
 
 function scaleChosen(times: number) {
   if (!chosen) return;
-  chosen.face = resize(chosen.face, times, view.width, view.height);
-  drawMarks();
-  draw();
+  const face = placeOf(chosen, time);
+  if (!face) return;
+  putAt(chosen, time, resize(face, times, view.width, view.height));
+  refresh();
 }
+$('from-here').addEventListener('click', () => {
+  if (!chosen?.move) return;
+  chosen.move.from = time;
+  if (chosen.move.to < time) chosen.move.to = video!.end;
+  refresh();
+});
+$('to-here').addEventListener('click', () => {
+  if (!chosen?.move) return;
+  chosen.move.to = time;
+  if (chosen.move.from > time) chosen.move.from = video!.start;
+  refresh();
+});
 $('smaller').addEventListener('click', () => scaleChosen(1 / 1.2));
 $('bigger').addEventListener('click', () => scaleChosen(1.2));
 $('remove').addEventListener('click', () => {
@@ -299,6 +540,7 @@ function showStyle() {
 for (const r of document.querySelectorAll('#tools input[type=radio]')) {
   r.addEventListener('change', () => {
     showStyle();
+    dropMovie();
     draw();
   });
 }
@@ -315,6 +557,7 @@ ownFile.addEventListener('change', async () => {
     if (!stamp) throw new Error('empty');
     ownStamp = stamp;
     $('own-text').textContent = '別の画像にかえる';
+    dropMovie();
     draw();
     saySummary();
   } catch {
@@ -325,16 +568,15 @@ ownFile.addEventListener('change', async () => {
 compare.addEventListener('click', () => {
   setAdding(false);
   setOriginal(!showOriginal);
-  refresh();
+  drawMarks();
+  draw();
 });
 
-save.addEventListener('click', async () => {
-  if (!ready) return;
-  const out = new File([ready], saveName(new Date()), { type: 'image/jpeg' });
+async function saveFile(out: File, what: string) {
   if (isApple(navigator.userAgent, navigator.maxTouchPoints) && navigator.canShare?.({ files: [out] })) {
     try {
       await navigator.share({ files: [out] });
-      say('出てきた画面で「画像を保存」をえらんだら、「写真」アプリに入っています。');
+      say(`出てきた画面で「${what === '動画' ? 'ビデオ' : '画像'}を保存」をえらんだら、「写真」アプリに入っています。`);
       return;
     } catch (e) {
       if ((e as Error).name === 'AbortError') return say('保存をやめました。もう一度ためせます。');
@@ -347,7 +589,15 @@ save.addEventListener('click', async () => {
   a.download = out.name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  say('保存を始めました。「ダウンロード」の中を見てください。もとの写真はそのままです。');
+  say(`保存を始めました。「ダウンロード」の中を見てください。もとの${what}はそのままです。`);
+}
+
+save.addEventListener('click', () => {
+  if (video) void makeMovie();
+  else if (ready) void saveFile(new File([ready], saveName(new Date()), { type: 'image/jpeg' }), '写真');
+});
+$('save-video').addEventListener('click', () => {
+  if (movie) void saveFile(new File([movie.blob], saveName(new Date(), 'mp4'), { type: 'video/mp4' }), '動画');
 });
 
 const inApp = inAppBrowser(navigator.userAgent);
