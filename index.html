@@ -31,6 +31,10 @@
       <div id="timeline" hidden>
         <label for="time">見る場面 <output id="time-text"></output></label>
         <input id="time" type="range" min="0" max="1" step="0.05" value="0" />
+        <div class="steps">
+          <button id="back" type="button">◀ 0.1秒もどる</button>
+          <button id="forward" type="button">0.1秒すすむ ▶</button>
+        </div>
       </div>
 
       <div id="history" hidden>
@@ -95,6 +99,11 @@
       <section id="result" hidden>
         <h2>できあがった動画</h2>
         <video id="movie" controls playsinline></video>
+        <p id="movie-time"></p>
+        <div class="steps">
+          <button id="movie-back" type="button">◀ 0.1秒もどる</button>
+          <button id="movie-forward" type="button">0.1秒すすむ ▶</button>
+        </div>
         <p class="note"><strong>最後まで見て、顔が出ていないか確かめてください。</strong>一瞬だけ出る顔も見てください。出ていたら、上にもどって直せます。</p>
         <button id="save-video" type="button" class="primary">この動画を保存する</button>
       </section>

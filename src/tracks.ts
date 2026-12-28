@@ -125,7 +125,8 @@ export function finish(keys: Key[], cuts: { before: number; after: number }[], w
       if (atEnd && c.before >= k.t) t = Math.min(t, c.after);
       if (!atEnd && c.after <= k.t) t = Math.max(t, c.before);
     }
-    return { t, face: goOn(k.face, v, t - k.t) };
+    // 予想した場所なので 点数は 0。小さな絵には、本当に見つけた顔だけを使う
+    return { t, face: { ...goOn(k.face, v, t - k.t), score: 0 } };
   };
   const a = edge(false);
   const b = edge(true);

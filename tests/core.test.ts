@@ -5,6 +5,7 @@ import { inAppBrowser, isApple } from '../src/device';
 import { coverArea, mosaicFace } from '../src/mosaic';
 import { limitSize, MAX_PIXELS, saveName } from '../src/photo';
 import { inkBounds, stampBox } from '../src/stamp';
+import { nextTime } from '../src/stepper';
 import { bridge, edgesToCheck, faceAt, finish, linkFaces, setKey } from '../src/tracks';
 import { decode, fitSize, mergeFaces, toInput, turnBack } from '../src/yunet';
 
@@ -225,6 +226,10 @@ describe('速く動く顔', () => {
     expect(fast.keys[0].face.x).toBeCloseTo(-20);
     expect(faceAt(fast.keys, 5.2, fast.from, fast.to)?.x).toBeCloseTo(20);
   });
+  it('予想した場所は 点数 0（小さな絵に使わない）', () => {
+    const t = finish([{ t: 5, face: f(0) }, { t: 5.1, face: f(10) }], []);
+    expect(t.keys.map((k) => k.face.score)).toEqual([0, 0.9, 0.9, 0]);
+  });
   it('画面の外へ出ていく顔は、出きるまで かくす', () => {
     const t = finish([{ t: 5, face: f(50) }, { t: 5.1, face: f(60) }], [], 100, 100);
     expect(t.to).toBeGreaterThan(5.48);
@@ -248,5 +253,25 @@ describe('速く動く顔', () => {
     const got = edgesToCheck([[{ t: 0.2, face: f(0) }]], times, 0.05, 100);
     expect(got.map((t) => +t.toFixed(2))).toEqual([0.15, 0.25]);
     expect(edgesToCheck([[{ t: 0, face: f(0) }, { t: 0.4, face: f(0) }]], times, 0.05, 100)).toEqual([]);
+  });
+});
+
+describe('0.1秒ずつ動かす', () => {
+  it('目もりにそろえて 進む・もどる', () => {
+    expect(nextTime(7.03, 1, 0, 8.4)).toBeCloseTo(7.1);
+    expect(nextTime(7.03, -1, 0, 8.4)).toBeCloseTo(7);
+    expect(nextTime(2.5, 1, 0.5, 8)).toBeCloseTo(2.6);
+  });
+  it('100回進んで100回もどると、もとの時刻', () => {
+    let t = 0;
+    for (let i = 0; i < 100; i++) t = nextTime(t, 1, 0, 30);
+    expect(t).toBeCloseTo(10);
+    for (let i = 0; i < 100; i++) t = nextTime(t, -1, 0, 30);
+    expect(t).toBe(0);
+  });
+  it('はじめと終わりで止まる', () => {
+    expect(nextTime(0, -1, 0, 5)).toBe(0);
+    expect(nextTime(4.98, 1, 0, 4.98)).toBe(4.98);
+    expect(nextTime(4.98, -1, 0, 4.98)).toBeCloseTo(4.9);
   });
 });

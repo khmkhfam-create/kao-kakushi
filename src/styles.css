@@ -43,6 +43,9 @@ p { margin: 0; }
 #stage.adding { outline: 4px solid #35d0ff; outline-offset: -4px; }
 #stage.adding #marks { cursor: crosshair; touch-action: manipulation; }
 #stage.adding #marks button { pointer-events: none; opacity: 0.6; }
+.steps { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.steps button { min-height: 48px; padding: 6px; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#movie-time { text-align: right; }
 #history { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
 #history button { min-height: 46px; padding: 6px; }
 #timeline { margin-bottom: 12px; }

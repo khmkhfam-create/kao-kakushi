@@ -6,6 +6,7 @@ import { History, type Step } from './history';
 import { coverArea, mosaicFace } from './mosaic';
 import { readPhoto, saveName, toJpeg } from './photo';
 import { emojiStamp, stampBox, trim } from './stamp';
+import { holdButton, nextTime } from './stepper';
 import type { Face } from './yunet';
 import type { Video } from './video';
 
@@ -346,7 +347,7 @@ async function openMovie(chosenFile: File, mine: number) {
     $('people').hidden = !covers.length;
     const slider = $<HTMLInputElement>('time');
     slider.min = String(video.start);
-    slider.max = String(Math.max(video.start, video.end - 0.02));
+    slider.max = String(range().end);
     $('timeline').hidden = false;
     showStage(video.width, video.height);
     showTime();
@@ -360,10 +361,16 @@ async function openMovie(chosenFile: File, mine: number) {
   }
 }
 
+/** 見られる場面の はじめと終わり(ちょうど終わりの時刻には 絵がないので、少し手前まで) */
+const range = () => ({ start: video!.start, end: Math.max(video!.start, video!.end - 0.02) });
+
 function showTime() {
   if (!video) return;
   $<HTMLInputElement>('time').value = String(time);
   $('time-text').textContent = `${sec(time)}秒 / ${sec(video.end)}秒`;
+  const { start, end } = range();
+  $<HTMLButtonElement>('back').disabled = time <= start;
+  $<HTMLButtonElement>('forward').disabled = time >= end;
 }
 
 /** 場面を変える。指で すばやく動かしたときは、とちゅうを とばして 最後の場面だけ出す */
@@ -397,6 +404,46 @@ async function goTo(t: number) {
   }
 }
 $('time').addEventListener('input', () => void goTo(Number($<HTMLInputElement>('time').value)));
+/** 絵が追いつく前に続けて押されても、押した回数だけ動くように、行き先から数える */
+function stepScene(dir: 1 | -1): boolean {
+  if (!video) return false;
+  const { start, end } = range();
+  const now = wanted ?? time;
+  const to = nextTime(now, dir, start, end);
+  if (to === now) return false;
+  void goTo(to);
+  return true;
+}
+holdButton($('back'), () => stepScene(-1));
+holdButton($('forward'), () => stepScene(1));
+
+const player = $<HTMLVideoElement>('movie');
+let playerWanted: number | null = null;
+function stepMovie(dir: 1 | -1): boolean {
+  if (!Number.isFinite(player.duration)) return false;
+  player.pause();
+  const now = playerWanted ?? player.currentTime;
+  const to = nextTime(now, dir, 0, Math.max(0, player.duration - 0.02));
+  if (to === now) return false;
+  playerWanted = to;
+  // 前の場面が出る前に 次へ動かすと 絵が止まって見えるので、出てから動かす
+  if (!player.seeking) player.currentTime = to;
+  return true;
+}
+holdButton($('movie-back'), () => stepMovie(-1));
+holdButton($('movie-forward'), () => stepMovie(1));
+function showMovieTime() {
+  const all = Number.isFinite(player.duration) ? player.duration : 0;
+  $('movie-time').textContent = `${player.currentTime.toFixed(1)}秒 / ${all.toFixed(1)}秒`;
+}
+player.addEventListener('seeked', () => {
+  if (playerWanted !== null && Math.abs(player.currentTime - playerWanted) > 0.01) player.currentTime = playerWanted;
+  else playerWanted = null;
+  showMovieTime();
+});
+for (const name of ['timeupdate', 'loadedmetadata']) player.addEventListener(name, showMovieTime);
+player.addEventListener('play', () => (playerWanted = null));
+
 $('cancel').addEventListener('click', () => stopper?.abort(new DOMException('stop', 'AbortError')));
 
 async function makeMovie() {
