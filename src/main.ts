@@ -6,7 +6,6 @@ import { History, type Step } from './history';
 import { coverArea, mosaicFace } from './mosaic';
 import { readPhoto, saveName, toJpeg } from './photo';
 import { emojiStamp, stampBox, trim } from './stamp';
-import { HOLD } from './tracks';
 import type { Face } from './yunet';
 import type { Video } from './video';
 
@@ -319,10 +318,10 @@ async function openMovie(chosenFile: File, mine: number) {
     time = video.start;
     photo = first;
     shrunk = false;
-    covers = found.tracks.map((keys) => ({
+    covers = found.tracks.map((track) => ({
       id: nextId++,
-      face: keys[0].face,
-      move: { keys, from: keys[0].t - HOLD, to: keys[keys.length - 1].t + HOLD },
+      face: track.keys[0].face,
+      move: track,
       size: 1,
       on: true,
       manual: false,

@@ -12,7 +12,7 @@ import {
   type InputVideoTrack,
 } from 'mediabunny';
 import { detectFaces, VIDEO_LOOKS, VIDEO_LOOKS_CAREFUL } from './detector';
-import { grow, linkFaces, type Key, type Look } from './tracks';
+import { bridge, edgesToCheck, finish, grow, linkFaces, type Look, type Track } from './tracks';
 
 /** あつかえる長さ(秒)。スマホの写真アプリの「30秒」は 少しはみ出すことがあるので 1秒おまけする */
 export const MAX_SECONDS = 30;
@@ -95,42 +95,68 @@ function smallSink(v: Video) {
   return { sink: new CanvasSink(v.track, { width, height, fit: 'fill', poolSize: 2 }), back: v.width / width };
 }
 
+interface Seen extends Look {
+  /** 場面が切りかわったかを くらべるための、とても小さな絵 */
+  tiny: Uint8ClampedArray;
+}
+
+/** となりどうしをくらべて、場面の切りかわりに 印をつける */
+function markCuts(looks: Seen[]) {
+  looks.forEach((l, i) => (l.cut = i > 0 && difference(looks[i - 1].tiny, l.tiny) > 28));
+}
+
 /** 動画ぜんたいから 顔をさがして、同じ顔の動きに まとめる */
-export async function findFaces(v: Video, onProgress: (p: number) => void, signal: AbortSignal): Promise<Key[][]> {
+export async function findFaces(v: Video, onProgress: (p: number) => void, signal: AbortSignal): Promise<Track[]> {
   const { sink, back } = smallSink(v);
-  const times: number[] = [];
-  for (let t = v.start; t < v.end; t += 1 / LOOKS_PER_SECOND) times.push(t);
   const tiny = document.createElement('canvas');
   tiny.width = tiny.height = 16;
   const tinyCtx = tiny.getContext('2d', { willReadFrequently: true })!;
   tinyCtx.imageSmoothingQuality = 'high';
   const page = document.createElement('canvas');
   const pageCtx = page.getContext('2d', { willReadFrequently: true })!;
-  let before: Uint8ClampedArray | null = null;
-  const looks: Look[] = [];
-  let i = 0;
-  for await (const got of sink.canvasesAtTimestamps(times)) {
-    signal.throwIfAborted();
-    const t = times[i];
-    if (got) {
-      // 何度も読みとるので、はじめに 1回だけ 読みやすい紙へ写す(ずっと速くなる)
-      if (page.width !== got.canvas.width || page.height !== got.canvas.height) {
-        page.width = got.canvas.width;
-        page.height = got.canvas.height;
+
+  const lookAt = async (times: number[], careful: (i: number) => boolean, progress: (p: number) => void): Promise<Seen[]> => {
+    const looks: Seen[] = [];
+    let i = 0;
+    for await (const got of sink.canvasesAtTimestamps(times)) {
+      signal.throwIfAborted();
+      if (got) {
+        // 何度も読みとるので、はじめに 1回だけ 読みやすい紙へ写す
+        if (page.width !== got.canvas.width || page.height !== got.canvas.height) {
+          page.width = got.canvas.width;
+          page.height = got.canvas.height;
+        }
+        pageCtx.drawImage(got.canvas, 0, 0);
+        tinyCtx.drawImage(page, 0, 0, 16, 16);
+        const faces = await detectFaces(page, careful(i) ? VIDEO_LOOKS_CAREFUL : VIDEO_LOOKS);
+        looks.push({
+          t: times[i],
+          cut: false,
+          tiny: tinyCtx.getImageData(0, 0, 16, 16).data,
+          faces: faces.map((f) => ({ x: f.x * back, y: f.y * back, w: f.w * back, h: f.h * back, score: f.score })),
+        });
       }
-      pageCtx.drawImage(got.canvas, 0, 0);
-      tinyCtx.drawImage(page, 0, 0, 16, 16);
-      const now = tinyCtx.getImageData(0, 0, 16, 16).data;
-      const cut = before !== null && difference(before, now) > 28;
-      before = now;
-      const plan = i % 4 === 0 || cut ? VIDEO_LOOKS_CAREFUL : VIDEO_LOOKS;
-      const faces = await detectFaces(page, plan);
-      looks.push({ t, cut, faces: faces.map((f) => ({ x: f.x * back, y: f.y * back, w: f.w * back, h: f.h * back, score: f.score })) });
+      progress(++i / times.length);
+      await new Promise((r) => setTimeout(r));
     }
-    onProgress(++i / times.length);
-    await new Promise((r) => setTimeout(r));
+    return looks;
+  };
+
+  const times: number[] = [];
+  for (let t = v.start; t < v.end; t += 1 / LOOKS_PER_SECOND) times.push(t);
+  let looks = await lookAt(times, (i) => i % 4 === 0, (p) => onProgress(p * 0.65));
+  markCuts(looks);
+  // 顔が急に出たり消えたりした所は、速く動いて見失ったのかもしれない。そのまわりだけ 細かく見直す
+  const step = 1 / Math.min(30, Math.max(8, v.fps));
+  const more = edgesToCheck(linkFaces(looks), times, step, times.length);
+  if (more.length) {
+    looks = [...looks, ...(await lookAt(more, () => true, (p) => onProgress(0.65 + p * 0.35)))].sort((a, b) => a.t - b.t);
+    markCuts(looks);
   }
-  return linkFaces(looks).map((keys) => keys.map((k) => ({ t: k.t, face: grow(k.face, 1.15) })));
+  const cuts = looks.flatMap((l, i) => (l.cut ? [{ before: looks[i - 1].t, after: l.t }] : []));
+  return bridge(linkFaces(looks), cuts)
+    .map((keys) => finish(keys, cuts, v.width, v.height))
+    .map((track) => ({ ...track, keys: track.keys.map((k) => ({ t: k.t, face: grow(k.face, 1.15) })) }));
 }
 
 export function difference(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
@@ -140,9 +166,9 @@ export function difference(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
 }
 
 /** それぞれの顔が いちばんはっきり写っている所を、小さな絵にする */
-export async function facePictures(v: Video, tracks: Key[][]): Promise<{ t: number; picture: HTMLCanvasElement }[]> {
+export async function facePictures(v: Video, tracks: Track[]): Promise<{ t: number; picture: HTMLCanvasElement }[]> {
   const { sink, back } = smallSink(v);
-  const best = tracks.map((keys, n) => ({ n, ...keys.reduce((a, b) => (b.face.score * b.face.w > a.face.score * a.face.w ? b : a)) }));
+  const best = tracks.map(({ keys }, n) => ({ n, ...keys.reduce((a, b) => (b.face.score * b.face.w > a.face.score * a.face.w ? b : a)) }));
   best.sort((a, b) => a.t - b.t);
   const out: { t: number; picture: HTMLCanvasElement }[] = [];
   let i = 0;

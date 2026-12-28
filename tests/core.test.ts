@@ -5,7 +5,7 @@ import { inAppBrowser, isApple } from '../src/device';
 import { coverArea, mosaicFace } from '../src/mosaic';
 import { limitSize, MAX_PIXELS, saveName } from '../src/photo';
 import { inkBounds, stampBox } from '../src/stamp';
-import { faceAt, linkFaces, setKey } from '../src/tracks';
+import { bridge, edgesToCheck, faceAt, finish, linkFaces, setKey } from '../src/tracks';
 import { decode, fitSize, mergeFaces, toInput, turnBack } from '../src/yunet';
 
 const noise = (width: number, height: number) => {
@@ -207,5 +207,46 @@ describe('もどす・やり直す', () => {
     const c: Cover = { id: 1, face, size: 2, on: true, manual: false, move: { keys: [{ t: 0, face }, { t: 1, face: { ...face, x: 10 } }], from: 0, to: 1 } };
     expect(placeOf(c, 0)).toMatchObject({ x: -5, w: 20 });
     expect(placeOf(c, 1)).toMatchObject({ x: 5, w: 20 });
+  });
+});
+
+describe('速く動く顔', () => {
+  const f = (x: number, y = 0) => ({ x, y, w: 20, h: 20, score: 0.9 });
+  it('だんだん速くなっても 1つにつなぐ', () => {
+    const looks = Array.from({ length: 12 }, (_, i) => ({ t: i / 30, cut: false, faces: [f(i * i * 1.5)] }));
+    expect(linkFaces(looks)).toHaveLength(1);
+  });
+  it('止まっている顔は長めに、速い顔は短く 動きに合わせて かくす', () => {
+    const still = finish([{ t: 5, face: f(0) }, { t: 5.2, face: f(0) }], []);
+    expect(still.from).toBeCloseTo(4.6);
+    expect(still.to).toBeCloseTo(5.6);
+    const fast = finish([{ t: 5, face: f(0) }, { t: 5.1, face: f(10) }], []);
+    expect(fast.from).toBeCloseTo(4.8);
+    expect(fast.keys[0].face.x).toBeCloseTo(-20);
+    expect(faceAt(fast.keys, 5.2, fast.from, fast.to)?.x).toBeCloseTo(20);
+  });
+  it('画面の外へ出ていく顔は、出きるまで かくす', () => {
+    const t = finish([{ t: 5, face: f(50) }, { t: 5.1, face: f(60) }], [], 100, 100);
+    expect(t.to).toBeGreaterThan(5.48);
+    expect(t.keys.at(-1)!.face.x).toBeGreaterThan(99);
+  });
+  it('場面の切りかわりを こえて かくさない', () => {
+    const t = finish([{ t: 5, face: f(0) }, { t: 6, face: f(0) }], [{ before: 4.9, after: 5 }, { before: 6, after: 6.1 }]);
+    expect(t.from).toBeCloseTo(4.9);
+    expect(t.to).toBeCloseTo(6.1);
+  });
+  it('見失って すぐ近くで見つかったら、あいだも かくす。遠ければ そのまま', () => {
+    const a = [{ t: 1, face: f(0) }, { t: 1.1, face: f(0) }];
+    const near = [{ t: 1.6, face: f(15) }];
+    const far = [{ t: 1.6, face: f(300) }];
+    expect(bridge([a, near], [])[0].at(-1)).toEqual(near[0]);
+    expect(bridge([a, far], [])[0]).toHaveLength(2);
+    expect(bridge([a, near], [{ before: 1.2, after: 1.3 }])[0]).toHaveLength(2);
+  });
+  it('出始めと 消えぎわの となりだけを 細かく見る', () => {
+    const times = [0, 0.1, 0.2, 0.3, 0.4];
+    const got = edgesToCheck([[{ t: 0.2, face: f(0) }]], times, 0.05, 100);
+    expect(got.map((t) => +t.toFixed(2))).toEqual([0.15, 0.25]);
+    expect(edgesToCheck([[{ t: 0, face: f(0) }, { t: 0.4, face: f(0) }]], times, 0.05, 100)).toEqual([]);
   });
 });
