@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { firstSize, moveTo, resize, summary, type Cover } from '../src/covers';
+import { copyCovers, firstSize, moveTo, placeOf, resize, summary, type Cover } from '../src/covers';
+import { History } from '../src/history';
 import { inAppBrowser, isApple } from '../src/device';
 import { coverArea, mosaicFace } from '../src/mosaic';
 import { limitSize, MAX_PIXELS, saveName } from '../src/photo';
@@ -122,7 +123,7 @@ describe('スタンプ', () => {
 
 describe('かくす所', () => {
   const face = { x: 40, y: 40, w: 20, h: 20, score: 1 };
-  const cover = (on: boolean): Cover => ({ id: 1, face, on, manual: false });
+  const cover = (on: boolean): Cover => ({ id: 1, face, size: 1, on, manual: false });
   it('動かしても 写真の外に出ない', () => {
     expect(moveTo(face, -50, 500, 100, 100)).toMatchObject({ x: -10, y: 90 });
   });
@@ -169,5 +170,42 @@ describe('動画の中の顔', () => {
   it('場所の記録は 時刻の順。同じ時刻は 入れかえる', () => {
     const keys = setKey(setKey([{ t: 1, face: f(0) }], 0.5, f(5)), 1.01, f(9));
     expect(keys.map((k) => k.face.x)).toEqual([5, 9]);
+  });
+});
+
+describe('もどす・やり直す', () => {
+  it('順番にもどり、順番にやり直せる', () => {
+    const h = new History<string>();
+    expect(h.undo('a')).toBeNull();
+    h.remember('a', 1);
+    h.remember('b', 2);
+    expect(h.undo('c')).toEqual({ state: 'b', t: 2 });
+    expect(h.undo('b')).toEqual({ state: 'a', t: 1 });
+    expect(h.canUndo).toBe(false);
+    expect(h.redo('a')).toEqual({ state: 'b', t: 1 });
+    expect(h.redo('b')).toEqual({ state: 'c', t: 2 });
+    expect(h.canRedo).toBe(false);
+  });
+  it('もどしたあとに 新しい作業をすると、やり直せなくなる', () => {
+    const h = new History<string>();
+    h.remember('a', 0);
+    h.undo('b');
+    h.remember('a', 0);
+    expect(h.canRedo).toBe(false);
+  });
+  it('写したあとに変えても、写しは変わらない', () => {
+    const face = { x: 0, y: 0, w: 10, h: 10, score: 1 };
+    const now: Cover[] = [{ id: 1, face, size: 1, on: true, manual: true, move: { keys: [{ t: 0, face }], from: 0, to: 5 } }];
+    const old = copyCovers(now);
+    now[0].on = false;
+    now[0].move!.to = 2;
+    now[0].move!.keys = [];
+    expect(old[0]).toMatchObject({ on: true, move: { to: 5, keys: [{ t: 0 }] } });
+  });
+  it('自動の所の倍率は、動画の どの時刻にも かかる', () => {
+    const face = { x: 0, y: 0, w: 10, h: 10, score: 1 };
+    const c: Cover = { id: 1, face, size: 2, on: true, manual: false, move: { keys: [{ t: 0, face }, { t: 1, face: { ...face, x: 10 } }], from: 0, to: 1 } };
+    expect(placeOf(c, 0)).toMatchObject({ x: -5, w: 20 });
+    expect(placeOf(c, 1)).toMatchObject({ x: 5, w: 20 });
   });
 });

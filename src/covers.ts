@@ -1,4 +1,4 @@
-import { faceAt, setKey, type Key } from './tracks';
+import { faceAt, grow, setKey, type Key } from './tracks';
 import type { Face } from './yunet';
 
 /** 写真の中の、かくす場所 1つ */
@@ -10,12 +10,24 @@ export interface Cover {
   move?: { keys: Key[]; from: number; to: number };
   /** かくすか、出したままにするか */
   on: boolean;
+  /** 自動で見つけた所の 大きさの倍率(ふつうは 1)。動画では、出ているあいだ ずっと同じ倍率 */
+  size: number;
   /** 自分で足したものか */
   manual: boolean;
 }
 
 /** その時刻に かくす場所。動画で、その時刻に出ていなければ null */
-export const placeOf = (c: Cover, t: number): Face | null => (c.move ? faceAt(c.move.keys, t, c.move.from, c.move.to) : c.face);
+export function placeOf(c: Cover, t: number): Face | null {
+  const face = c.move ? faceAt(c.move.keys, t, c.move.from, c.move.to) : c.face;
+  return face && c.size !== 1 ? grow(face, c.size) : face;
+}
+
+/** 自動で見つけた所を 小さくできる限度。これより小さいと、顔のはしが見えてしまう */
+export const MIN_SIZE = 0.7;
+export const MAX_SIZE = 3;
+
+/** 「もどす」ために、いまのようすを写しておく(場所の記録は 書きかえずに 入れかえるので、浅い写しでよい) */
+export const copyCovers = (covers: Cover[]): Cover[] => covers.map((c) => ({ ...c, ...(c.move ? { move: { ...c.move } } : {}) }));
 
 /** 場所を変える。動画では「この時刻は ここ」と記録する */
 export function putAt(c: Cover, t: number, face: Face) {
@@ -29,7 +41,7 @@ export function firstSize(covers: Cover[], width: number, height: number): numbe
   return sizes.length ? sizes[Math.floor(sizes.length / 2)] : Math.min(width, height) * 0.16;
 }
 
-const keep = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+export const keep = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 
 /** まん中を (cx, cy) に置く。写真の外へは 出さない */
 export function moveTo(face: Face, cx: number, cy: number, width: number, height: number): Face {

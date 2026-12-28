@@ -34,6 +34,8 @@ const load = async (f) => {
   await page.waitForFunction(done, null, { timeout: 240000 });
   console.log(`== ${f}\n  ${await page.textContent('#status')} 顔さがし ${((Date.now() - t) / 1000).toFixed(1)}秒`);
 };
+// 場面が移り終わるのを待つ
+const settle = () => page.waitForFunction(() => document.getElementById('stage').getAttribute('aria-busy') !== 'true');
 const make = async (to) => {
   const t = Date.now();
   await page.click('#save');
@@ -44,7 +46,7 @@ const make = async (to) => {
   await d.saveAs(to);
   return d.suggestedFilename();
 };
-for (const n of ['teacher.mp4', 'walk.mp4', 'phone.mov', 'hevc.mov', 'noaudio.mp4']) {
+for (const n of process.env.QUICK ? [] : ['teacher.mp4', 'walk.mp4', 'phone.mov', 'hevc.mov', 'noaudio.mp4']) {
   await load(`test-videos/${n}`);
   if (!(await page.isVisible('#save'))) { check(false, '読めなかった'); continue; }
   await page.screenshot({ path: `screenshots/video-${n}.png`, fullPage: true });
@@ -89,6 +91,30 @@ await page.locator('#time').fill('15');
 await page.waitForFunction(() => document.getElementById('time-text').textContent.startsWith('15.0'));
 check((await page.locator('#marks .chosen').count()) === 0, '決めた時刻のあとは かくさない');
 check((await people.count()) === total, '見つけた顔の一覧は そのまま');
+await page.click('#undo');
+await page.waitForFunction(() => document.getElementById('time-text').textContent.startsWith('14.0'));
+check((await page.locator('#marks .chosen').count()) === 1 && (await page.textContent('#editor-text')).startsWith('10.0〜20.0'), `もどすと その場面に移る：${await page.textContent('#editor-text')}`);
+await page.click('#redo');
+check((await page.textContent('#editor-text')).startsWith('10.0〜14.0'), 'やり直せる');
+for (let i = 0; i < 5; i++) await page.click('#undo');
+await page.waitForFunction(() => document.getElementById('undo').disabled);
+await settle();
+check((await people.first().getAttribute('aria-pressed')) === 'true', `ぜんぶ もどせる：${await page.textContent('#status')}`);
+await people.first().tap();
+await page.waitForTimeout(500);
+check((await people.first().getAttribute('aria-pressed')) === 'false' && (await page.isDisabled('#redo')), 'もどしたあとも 小さな絵で 切り替えられる');
+await page.locator('#time').fill('12');
+await settle();
+await page.click('#undo');
+await settle();
+check((await page.textContent('#time-text')).startsWith('4.0'), '小さな絵の切り替えを もどすと、その顔の場面に移る');
+await page.locator('#marks button').last().tap();
+const w0 = (await page.locator('#marks .chosen').boundingBox()).width;
+await page.click('#bigger'); await page.click('#bigger');
+const w1 = (await page.locator('#marks .chosen').boundingBox()).width;
+console.log('  わくの幅', w0, '→', w1);
+check(Math.abs(w1 / w0 - 1.44) < 0.03, `自動の所を 大きくできる：${await page.textContent('#editor-text')}`);
+await page.screenshot({ path: 'screenshots/video-size.png', fullPage: true });
 await page.check('input[value=emoji]');
 await make('screenshots/out-edit.mp4');
 await page.screenshot({ path: 'screenshots/video-result.png', fullPage: true });

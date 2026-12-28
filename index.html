@@ -33,10 +33,16 @@
         <input id="time" type="range" min="0" max="1" step="0.05" value="0" />
       </div>
 
+      <div id="history" hidden>
+        <button id="undo" type="button" disabled>↶ もどす</button>
+        <button id="redo" type="button" disabled>やり直す ↷</button>
+      </div>
+
       <div id="editor" hidden>
         <p id="editor-text"></p>
         <button id="from-here" type="button" class="half">ここからかくす</button>
         <button id="to-here" type="button" class="half">ここまでかくす</button>
+        <button id="toggle" type="button">出す</button>
         <button id="smaller" type="button">小さく</button>
         <button id="bigger" type="button">大きく</button>
         <button id="remove" type="button">消す</button>
@@ -55,7 +61,7 @@
           <p>見つけた顔（タップで、かくす・かくさないが変わります）</p>
           <div id="people-list"></div>
         </div>
-        <p id="hint">わくをタップすると、かくす・かくさないが変わります。自分で足した所は、タップすると、動かしたり消したりできます。</p>
+        <p id="hint">わくをタップすると、「出す」や大きさを変えるボタンが出ます。自分で足した所は、動かしたり消したりもできます。</p>
         <button id="add" type="button" aria-pressed="false">かくす所を足す</button>
         <fieldset>
           <legend>かくし方</legend>

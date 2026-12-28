@@ -1,7 +1,8 @@
 import './styles.css';
-import { firstSize, moveTo, placeOf, putAt, resize, summary, type Cover } from './covers';
+import { copyCovers, firstSize, keep, MAX_SIZE, MIN_SIZE, moveTo, placeOf, putAt, resize, summary, type Cover } from './covers';
 import { detectFaces, loadDetector } from './detector';
 import { inAppBrowser, isApple } from './device';
+import { History, type Step } from './history';
 import { coverArea, mosaicFace } from './mosaic';
 import { readPhoto, saveName, toJpeg } from './photo';
 import { emojiStamp, stampBox, trim } from './stamp';
@@ -24,9 +25,10 @@ const EMOJIS = ['😊', '😂', '😎', '🥰', '🐶', '🐱', '🐻', '🐰', 
 let photo: HTMLCanvasElement | null = null;
 let covers: Cover[] = [];
 let nextId = 1;
-/** いま 動かしたり 大きさを変えたりしている、自分で足した所 */
+/** いま えらんでいる所 */
 let chosen: Cover | null = null;
 let adding = false;
+const history = new History<Cover[]>();
 let shrunk = false;
 let showOriginal = false;
 let ownStamp: HTMLCanvasElement | null = null;
@@ -150,13 +152,25 @@ function drawMarks() {
       b.classList.toggle('chosen', c === chosen);
       place(b, face);
       b.addEventListener('click', () => tap(c));
-      if (c === chosen) makeDraggable(b, c, face);
+      if (c === chosen && c.manual) {
+        b.classList.add('movable');
+        makeDraggable(b, c, face);
+      }
       return b;
     }),
   );
   $('editor').hidden = !chosen || showOriginal;
-  $('from-here').hidden = $('to-here').hidden = !video;
-  if (chosen?.move) {
+  $('from-here').hidden = $('to-here').hidden = !video || !chosen?.manual;
+  $('remove').hidden = !chosen?.manual;
+  $('toggle').hidden = !!chosen?.manual;
+  $('toggle').textContent = chosen?.on ? '出す' : 'かくす';
+  $<HTMLButtonElement>('smaller').disabled = !!chosen && !chosen.manual && chosen.size <= MIN_SIZE;
+  $<HTMLButtonElement>('bigger').disabled = !!chosen && !chosen.manual && chosen.size >= MAX_SIZE;
+  $<HTMLButtonElement>('undo').disabled = !history.canUndo;
+  $<HTMLButtonElement>('redo').disabled = !history.canRedo;
+  if (chosen && !chosen.manual) {
+    $('editor-text').textContent = video ? '大きさは、この顔が出ているあいだ、ずっと変わります' : '自動で見つけた顔です';
+  } else if (chosen?.move) {
     const { from, to } = chosen.move;
     $('editor-text').textContent =
       `${sec(from)}〜${sec(to)}秒をかくします。相手が動くときは、場面を変えて、わくを指で動かしてください。あいだは自動でついていきます。`;
@@ -180,16 +194,33 @@ function refresh() {
 }
 
 function tap(c: Cover) {
-  if (c.manual) {
-    if (chosen === c) return;
-    chosen = c;
-    drawMarks();
-    return;
-  }
-  chosen = null;
+  if (chosen === c) return;
+  chosen = c;
+  drawMarks();
+}
+
+/** 何かを変える直前に かならず呼ぶ。at は、もどしたときに見せる場面 */
+const remember = (at = time) => history.remember(copyCovers(covers), at);
+
+/** もどす・やり直す。動画では、その作業をした場面に移る(何が変わったか 見えるように) */
+function travel(step: Step<Cover[]> | null) {
+  if (!step) return;
+  covers = step.state;
+  chosen = covers.find((c) => c.id === chosen?.id) ?? null;
+  setAdding(false);
+  setOriginal(false);
+  refresh();
+  if (video) void goTo(step.t);
+}
+$('undo').addEventListener('click', () => travel(history.undo(copyCovers(covers))));
+$('redo').addEventListener('click', () => travel(history.redo(copyCovers(covers))));
+
+function toggle(c: Cover, at = time) {
+  remember(at);
   c.on = !c.on;
   refresh();
 }
+$('toggle').addEventListener('click', () => chosen && toggle(chosen));
 
 function makeDraggable(el: HTMLElement, c: Cover, start: Face) {
   el.addEventListener('pointerdown', (down) => {
@@ -208,6 +239,7 @@ function makeDraggable(el: HTMLElement, c: Cover, start: Face) {
       el.removeEventListener('pointerup', end);
       el.removeEventListener('pointercancel', end);
       if (now === start) return;
+      remember();
       putAt(c, time, now);
       refresh();
     };
@@ -239,6 +271,7 @@ function showStage(width: number, height: number) {
   $('frame').style.setProperty('--ratio', String(width / height));
   stage.hidden = false;
   $('tools').hidden = false;
+  $('history').hidden = false;
   $('pick-text').textContent = '別の写真・動画をえらぶ';
   save.textContent = video ? 'かくした動画を作る' : 'かくした写真を保存する';
   $('check-title').textContent = video ? '動画を作る前に、場面を動かして見てください。' : '保存する前に、写真のすみまで見てください。';
@@ -290,6 +323,7 @@ async function openMovie(chosenFile: File, mine: number) {
       id: nextId++,
       face: keys[0].face,
       move: { keys, from: keys[0].t - HOLD, to: keys[keys.length - 1].t + HOLD },
+      size: 1,
       on: true,
       manual: false,
     }));
@@ -301,9 +335,10 @@ async function openMovie(chosenFile: File, mine: number) {
         b.setAttribute('aria-label', `見つけた顔 ${i + 1}`);
         b.append(found.pictures[i].picture, document.createElement('span'));
         b.addEventListener('click', () => {
-          c.on = !c.on;
+          // 「もどす」で 中身が入れかわるので、番号でさがす
+          const now = covers.find((x) => x.id === c.id);
           chosen = null;
-          refresh();
+          if (now) toggle(now, found.pictures[i].t);
           void goTo(found.pictures[i].t);
         });
         return b;
@@ -339,6 +374,7 @@ async function goTo(t: number) {
   wanted = t;
   if (busy) return;
   const v = video;
+  stage.setAttribute('aria-busy', 'true');
   try {
     const tool = await import('./video');
     while (wanted !== null && v && v === video) {
@@ -358,6 +394,7 @@ async function goTo(t: number) {
     console.error(e);
   } finally {
     wanted = null;
+    stage.setAttribute('aria-busy', 'false');
   }
 }
 $('time').addEventListener('input', () => void goTo(Number($<HTMLInputElement>('time').value)));
@@ -376,6 +413,7 @@ async function makeMovie() {
   const blocks = Number(picked('power'));
   // 作っている とちゅうで 直されると 中身がまざるので、道具と わくを しまっておく
   $('tools').hidden = true;
+  $('history').hidden = true;
   $('timeline').hidden = true;
   marks.hidden = true;
   const tool = await import('./video');
@@ -397,6 +435,7 @@ async function makeMovie() {
     }
   } finally {
     $('tools').hidden = false;
+    $('history').hidden = false;
     $('timeline').hidden = false;
     marks.hidden = false;
   }
@@ -411,10 +450,12 @@ async function open(chosenFile: File) {
   video = null;
   time = 0;
   covers = [];
+  history.clear();
   ready = null;
   chosen = null;
   $('timeline').hidden = true;
   $('people').hidden = true;
+  $('history').hidden = true;
   setOriginal(false);
   setAdding(false);
   $('tools').hidden = true;
@@ -441,7 +482,7 @@ async function open(chosenFile: File) {
     const found = await detectFaces(read.canvas);
     if (mine !== job) return;
     photo = read.canvas;
-    covers = found.map((face) => ({ id: nextId++, face, on: true, manual: false }));
+    covers = found.map((face) => ({ id: nextId++, face, size: 1, on: true, manual: false }));
     shrunk = read.shrunk;
     showStage(photo.width, photo.height);
   } catch (e) {
@@ -482,10 +523,12 @@ marks.addEventListener('click', (e) => {
   chosen = {
     id: nextId++,
     face,
+    size: 1,
     on: true,
     manual: true,
     ...(video ? { move: { keys: [{ t: time, face }], from: video.start, to: video.end } } : {}),
   };
+  remember();
   covers.push(chosen);
   setAdding(false);
   refresh();
@@ -493,19 +536,28 @@ marks.addEventListener('click', (e) => {
 
 function scaleChosen(times: number) {
   if (!chosen) return;
+  if (!chosen.manual) {
+    remember();
+    chosen.size = keep(chosen.size * times, MIN_SIZE, MAX_SIZE);
+    refresh();
+    return;
+  }
   const face = placeOf(chosen, time);
   if (!face) return;
+  remember();
   putAt(chosen, time, resize(face, times, view.width, view.height));
   refresh();
 }
 $('from-here').addEventListener('click', () => {
   if (!chosen?.move) return;
+  remember();
   chosen.move.from = time;
   if (chosen.move.to < time) chosen.move.to = video!.end;
   refresh();
 });
 $('to-here').addEventListener('click', () => {
   if (!chosen?.move) return;
+  remember();
   chosen.move.to = time;
   if (chosen.move.from > time) chosen.move.from = video!.start;
   refresh();
@@ -513,6 +565,7 @@ $('to-here').addEventListener('click', () => {
 $('smaller').addEventListener('click', () => scaleChosen(1 / 1.2));
 $('bigger').addEventListener('click', () => scaleChosen(1.2));
 $('remove').addEventListener('click', () => {
+  remember();
   covers = covers.filter((c) => c !== chosen);
   chosen = null;
   refresh();

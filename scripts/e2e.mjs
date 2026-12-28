@@ -98,10 +98,28 @@ for (const [label, launch, device] of [
   await page.click('#compare'); const originalPx = await color(...at); await page.click('#compare');
   check(diff(hiddenPx, originalPx) > 3, 'はじめは かくれている');
   await mark.tap();
-  check(diff(await color(...at), originalPx) === 0, 'わくをタップすると 顔が出る：' + (await status()));
+  check(diff(await color(...at), hiddenPx) === 0 && (await page.isVisible('#toggle')) && !(await page.isVisible('#remove')), 'わくをタップすると ボタンが出る(まだ かくれている)');
+  await page.click('#toggle');
+  check(diff(await color(...at), originalPx) === 0, '「出す」で 顔が出る：' + (await status()));
   await page.screenshot({ path: `screenshots/${label}-2-off.png`, fullPage: true });
-  await page.locator(`#marks button[data-id="${id}"]`).tap();
-  check(diff(await color(...at), hiddenPx) === 0, 'もう一度タップすると かくれる');
+  await page.click('#undo');
+  check(diff(await color(...at), hiddenPx) === 0, '「もどす」で また かくれる');
+  await page.click('#redo');
+  check(diff(await color(...at), originalPx) === 0, '「やり直す」で また出る');
+  await page.click('#toggle');
+  check(diff(await color(...at), hiddenPx) === 0, '「かくす」で かくれる');
+  const sizeOf = async () => (await page.locator(`#marks button[data-id="${id}"]`).boundingBox()).width;
+  const w0 = await sizeOf();
+  await page.click('#bigger'); await page.click('#bigger');
+  const w1 = await sizeOf();
+  check(Math.abs(w1 / w0 - 1.44) < 0.03, '自動の所を 大きくできる');
+  await page.screenshot({ path: `screenshots/${label}-3-auto.png`, fullPage: true });
+  await page.click('#undo'); await page.click('#undo');
+  check(Math.abs((await sizeOf()) - w0) < 0.5, '大きさも もどせる');
+  await page.click('#smaller'); await page.click('#smaller');
+  check((await page.isDisabled('#smaller')) && Math.abs((await sizeOf()) / w0 - 0.7) < 0.03, '小さくできるのは 限度まで');
+  await page.click('#undo'); await page.click('#undo');
+  await page.click('#done');
   await page.click('#add');
   const area = await page.locator('#view').boundingBox();
   const spot = [0.5, 0.88];
@@ -116,7 +134,14 @@ for (const [label, launch, device] of [
   const moved = await page.locator('#marks .chosen').boundingBox();
   check(Math.abs(moved.x - box.x + 60) < 3, '動かせる');
   await page.screenshot({ path: `screenshots/${label}-2-add.png`, fullPage: true });
-  await page.click('#done');
+  await page.click('#remove');
+  check((await page.locator('#marks button').count()) === count, '足した所を 消せる');
+  await page.click('#undo');
+  check((await page.locator('#marks button').count()) === count + 1, '消したのを もどせる');
+  await page.click('#undo');
+  await page.locator('#marks button').first().waitFor();
+  await page.click('#redo'); await page.click('#redo'); await page.click('#undo');
+  if (await page.isVisible('#editor')) await page.click('#done');
   await page.check('input[value=emoji]');
   await page.waitForSelector('#save:not([disabled])');
   await page.screenshot({ path: `screenshots/${label}-2-emoji.png`, fullPage: true });
@@ -133,7 +158,8 @@ for (const [label, launch, device] of [
   if (await page.isVisible('#editor')) { await page.click('#done'); }
   for (const b of await page.locator('#marks button[aria-pressed=true]').evaluateAll((l) => l.map((x) => x.dataset.id))) {
     await page.locator(`#marks button[data-id="${b}"]`).evaluate((x) => x.click());
-    if (await page.isVisible('#editor')) await page.click('#remove');
+    if (await page.isVisible('#remove')) await page.click('#remove');
+    else await page.click('#toggle');
   }
   await page.waitForTimeout(600);
   check(await page.isDisabled('#save'), '1つもかくさないと 保存できない：' + (await status()));
