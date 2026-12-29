@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { copyCovers, firstSize, moveTo, placeOf, resize, summary, type Cover } from '../src/covers';
 import { History } from '../src/history';
 import { inAppBrowser, isApple } from '../src/device';
-import { coverArea, mosaicFace } from '../src/mosaic';
+import { coverArea, mosaicFace, softFace } from '../src/mosaic';
 import { limitSize, MAX_PIXELS, saveName } from '../src/photo';
 import { inkBounds, stampBox } from '../src/stamp';
 import { nextTime } from '../src/stepper';
@@ -43,6 +43,42 @@ describe('モザイク', () => {
     mosaicFace(img, { x: -20, y: -20, w: 60, h: 60, score: 1 }, 5);
     mosaicFace(img, { x: 30, y: 30, w: 60, h: 60, score: 1 }, 5);
     expect(img.data[3]).toBe(255);
+  });
+});
+
+describe('ふんわりモザイク', () => {
+  const face = { x: 60, y: 60, w: 80, h: 80, score: 1 };
+  const far = (x: number, y: number) => {
+    const { cx, cy, rx, ry } = coverArea(face);
+    return Math.hypot((x + 0.5 - cx) / rx, (y + 0.5 - cy) / ry);
+  };
+
+  it('かくす範囲の中は なめらかで、もとの細かい模様が残らない', () => {
+    const img = noise(200, 200);
+    const before = img.data.slice();
+    softFace(img, face, 5);
+    let step = 0;
+    let outside = 0;
+    for (let y = 0; y < 200; y++)
+      for (let x = 0; x < 199; x++) {
+        const i = (y * 200 + x) * 4;
+        if (far(x, y) < 1 && far(x + 1, y) < 1) step = Math.max(step, Math.abs(img.data[i] - img.data[i + 4]));
+        if (far(x, y) > 1.41) outside = Math.max(outside, Math.abs(img.data[i] - before[i]));
+      }
+    expect(step).toBeLessThan(6);
+    expect(outside).toBe(0);
+  });
+
+  it('1色の写真は 色が変わらない', () => {
+    const img = { data: new Uint8ClampedArray(200 * 200 * 4).fill(200), width: 200, height: 200 };
+    softFace(img, face, 5);
+    expect(img.data.every((v) => Math.abs(v - 200) <= 1)).toBe(true);
+  });
+
+  it('写真のはしや 外の顔でも こわれない', () => {
+    const img = noise(50, 50);
+    for (const x of [-20, 30, 500]) softFace(img, { x, y: x, w: 60, h: 60, score: 1 }, 5);
+    expect(img.data.every((v, i) => i % 4 !== 3 || v >= 254)).toBe(true);
   });
 });
 

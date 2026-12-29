@@ -3,7 +3,7 @@ import { copyCovers, firstSize, keep, MAX_SIZE, MIN_SIZE, moveTo, placeOf, putAt
 import { detectFaces, loadDetector } from './detector';
 import { inAppBrowser, isApple } from './device';
 import { History, type Step } from './history';
-import { coverArea, mosaicFace } from './mosaic';
+import { coverArea, mosaicFace, reach, softFace } from './mosaic';
 import { readPhoto, saveName, toJpeg } from './photo';
 import { emojiStamp, stampBox, trim } from './stamp';
 import { holdButton, nextTime } from './stepper';
@@ -56,29 +56,35 @@ function currentStamp(): HTMLCanvasElement | null {
   return null;
 }
 
+interface Mosaic {
+  blocks: number;
+  soft: boolean;
+}
+const currentMosaic = (): Mosaic => ({ blocks: Number(picked('power')), soft: picked('style') === 'soft' });
+
 /** 顔のまわりだけを取り出して モザイクにする(写真ぜんぶを あつかうより ずっと軽い) */
-function mosaicOn(ctx: CanvasRenderingContext2D, face: Face, blocks: number) {
-  const { cx, cy, rx, ry } = coverArea(face);
-  const edge = Math.max(face.w, face.h) / blocks + 8;
-  const x = Math.max(0, Math.floor(cx - rx - edge));
-  const y = Math.max(0, Math.floor(cy - ry - edge));
-  const w = Math.min(ctx.canvas.width, Math.ceil(cx + rx + edge)) - x;
-  const h = Math.min(ctx.canvas.height, Math.ceil(cy + ry + edge)) - y;
+function mosaicOn(ctx: CanvasRenderingContext2D, face: Face, { blocks, soft }: Mosaic) {
+  const { cx, cy } = coverArea(face);
+  const r = reach(face, blocks, soft);
+  const x = Math.max(0, Math.floor(cx - r.x));
+  const y = Math.max(0, Math.floor(cy - r.y));
+  const w = Math.min(ctx.canvas.width, Math.ceil(cx + r.x)) - x;
+  const h = Math.min(ctx.canvas.height, Math.ceil(cy + r.y)) - y;
   if (w <= 0 || h <= 0) return;
   const part = ctx.getImageData(x, y, w, h);
-  mosaicFace(part, { ...face, x: face.x - x, y: face.y - y }, blocks);
+  (soft ? softFace : mosaicFace)(part, { ...face, x: face.x - x, y: face.y - y }, blocks);
   ctx.putImageData(part, x, y);
 }
 
 /** その時刻に かくす所を ぜんぶ かく。写真でも動画でも ここを通る */
-function paint(ctx: CanvasRenderingContext2D, t: number, stamp: HTMLCanvasElement | null, blocks: number) {
+function paint(ctx: CanvasRenderingContext2D, t: number, stamp: HTMLCanvasElement | null, mosaic: Mosaic) {
   const faces = covers
     .filter((c) => c.on)
     .map((c) => placeOf(c, t))
     .filter((f) => f !== null)
     .sort((a, b) => b.w * b.h - a.w * a.h);
   // スタンプの すきまから顔が見えないように、下にも 必ず モザイクをかける
-  for (const f of faces) mosaicOn(ctx, f, stamp ? 5 : blocks);
+  for (const f of faces) mosaicOn(ctx, f, stamp ? { blocks: 5, soft: false } : mosaic);
   if (!stamp) return;
   ctx.imageSmoothingQuality = 'high';
   for (const f of faces) {
@@ -103,7 +109,7 @@ function draw() {
   save.disabled = true;
   const ctx = view.getContext('2d', { willReadFrequently: true })!;
   ctx.drawImage(photo, 0, 0);
-  if (!showOriginal) paint(ctx, time, currentStamp(), Number(picked('power')));
+  if (!showOriginal) paint(ctx, time, currentStamp(), currentMosaic());
   const on = covers.filter((c) => c.on);
   if (video) {
     save.disabled = !on.length;
@@ -456,7 +462,7 @@ async function makeMovie() {
   drawMarks();
   draw();
   const stamp = currentStamp();
-  const blocks = Number(picked('power'));
+  const mosaic = currentMosaic();
   // 作っている とちゅうで 直されると 中身がまざるので、道具と わくを しまっておく
   $('tools').hidden = true;
   $('history').hidden = true;
@@ -465,7 +471,7 @@ async function makeMovie() {
   const tool = await import('./video');
   try {
     const made = await longWork('動画を作っています…画面は、開いたままにしてください。', (onProgress, signal) =>
-      tool.makeVideo(v, (ctx, t) => paint(ctx, t, stamp, blocks), onProgress, signal),
+      tool.makeVideo(v, (ctx, t) => paint(ctx, t, stamp, mosaic), onProgress, signal),
     );
     movie = { blob: made.blob, url: URL.createObjectURL(made.blob) };
     $<HTMLVideoElement>('movie').src = movie.url;
@@ -632,7 +638,7 @@ for (const [i, emoji] of EMOJIS.entries()) {
 
 function showStyle() {
   const style = picked('style');
-  $('powers').hidden = style !== 'mosaic';
+  $('powers').hidden = style !== 'mosaic' && style !== 'soft';
   $('emojis').hidden = style !== 'emoji';
   $('own').hidden = style !== 'image';
 }

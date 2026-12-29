@@ -142,6 +142,12 @@ for (const [label, launch, device] of [
   await page.locator('#marks button').first().waitFor();
   await page.click('#redo'); await page.click('#redo'); await page.click('#undo');
   if (await page.isVisible('#editor')) await page.click('#done');
+  await page.check('input[value=soft]');
+  await page.waitForSelector('#save:not([disabled])');
+  check(await page.isVisible('#powers'), 'ふんわりでも 強さを選べる');
+  check(diff(await color(...at), originalPx) > 3, 'ふんわりで かくれる');
+  await page.screenshot({ path: `screenshots/${label}-2-soft.png`, fullPage: true });
+  await download(`screenshots/out-${label}-soft.jpg`);
   await page.check('input[value=emoji]');
   await page.waitForSelector('#save:not([disabled])');
   await page.screenshot({ path: `screenshots/${label}-2-emoji.png`, fullPage: true });
